@@ -16,6 +16,7 @@ the workflow scope: the releases carry workflow files.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 from typing import Callable
@@ -51,9 +52,25 @@ KEEPS = {
 
 
 def workflow(core: str, release: str) -> str:
-    """role.yml at a release, as the repos' mlz.yml calls it and the runner group admits it (`@vX.Y.Z`, the
-    short ref GitHub's docs give for a reusable workflow pinned to a tag)."""
+    """role.yml at a release, as the repos' mlz.yml calls it and as mlz-core sends it to the runner group (`@vX.Y.Z`,
+    the short ref GitHub's docs give for a reusable workflow pinned to a tag). GitHub keeps and reads back the long
+    form, `@refs/tags/vX.Y.Z`: compare what a group admits with release_of, never as strings."""
     return f"{core}/.github/workflows/role.yml@{release}"
+
+
+def release_of(core: str, admitted: str) -> str | None:
+    """The release (vX.Y.Z) when a workflow a runner group admits is core's role.yml at one, in the form sent
+    (`@vX.Y.Z`) or in the form GitHub keeps (`@refs/tags/vX.Y.Z`: seen on a customer's GitHub Team organization on 2026-11-30). None for
+    anything else: role.yml at a branch (`@main`, `@refs/heads/main`), or another repo's workflow."""
+    match = re.fullmatch(re.escape(workflow(core, "")) + r"(?:refs/tags/)?(v[0-9]+\.[0-9]+\.[0-9]+)", admitted)
+    return match.group(1) if match else None
+
+
+def admits_only(core: str, admitted: list[str] | None, releases: set[str]) -> bool:
+    """Whether a runner group's workflows are core's role.yml at exactly these releases, in either form, and nothing
+    else."""
+    found = [release_of(core, w) for w in admitted or []]
+    return None not in found and set(found) == set(releases)
 
 
 def ensure(github, core: str, release: str, out: Callable[[str], None] = print, run=subprocess.run) -> None:

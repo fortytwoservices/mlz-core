@@ -1236,9 +1236,10 @@ def gh_fields(body: dict, prefix: str = "") -> list[str]:
 
 
 def core_releases(core: str, workflows: list[str] | None) -> set[str]:
-    """Of the workflows a runner group admits, those that are the customer's copy of mlz-core's role.yml at a
-    release: nothing else may run where the runner App's key is."""
-    return {w for w in workflows or [] if re.fullmatch(re.escape(mirror.workflow(core, "")) + r"v[0-9]+\.[0-9]+\.[0-9]+", w)}
+    """Of the workflows a runner group admits, the releases (vX.Y.Z) at which they are the customer's copy of
+    mlz-core's role.yml, in the form sent or in GitHub's long form (mirror.release_of): nothing else may run where the
+    runner App's key is."""
+    return {release for release in (mirror.release_of(core, w) for w in workflows or []) if release}
 
 
 def step_runners(github, azure, folder: Path, out: Callable[[str], None] = print, terraform=None, app_key: Path | None = None,
@@ -1434,7 +1435,8 @@ def self_hosted_group(github, org: str, repos: dict[str, str], core: str, out: C
     at the releases they pin, only: a runner group can admit no workflow of another organization's. Only an owner
     may make it: anyone else gets the command to send to one, and None."""
     repo_ids = sorted(github.repo(repo)["id"] for repo in repos.values())
-    pinned = sorted(mirror.workflow(core, ref) for ref in pinned_releases(github, repos, core))
+    releases = pinned_releases(github, repos, core)
+    pinned = sorted(mirror.workflow(core, ref) for ref in releases)
     workflow = " and ".join(pinned)
     body = {"name": RUNNER, "visibility": "selected", "selected_repository_ids": repo_ids, "allows_public_repositories": False,
             "restricted_to_workflows": True, "selected_workflows": pinned}
@@ -1451,7 +1453,7 @@ def self_hosted_group(github, org: str, repos: dict[str, str], core: str, out: C
     made = github.runner_group(org, RUNNER)
     if made is None:
         made = github.create_runner_group(org, empty)
-        workflows_kept(github, org, pinned, bootstrap, out)
+        workflows_kept(github, org, core, pinned, bootstrap, out)
         github.set_runner_group_repositories(org, made["id"], repo_ids)
         out(f"runners: runner group {RUNNER} made, for the three repos and {workflow} only")
         return made
@@ -1460,41 +1462,52 @@ def self_hosted_group(github, org: str, repos: dict[str, str], core: str, out: C
                           "self-hosted runners, or set github.runners.kind: github-hosted in bootstrap.yaml.")
     # Kept narrow: a wider group would let other repos, or a job a pull request adds, run where the App's key is.
     # mlz-core's releases admitted before stay, for repos that have not moved yet; any other workflow goes.
-    workflows = sorted(core_releases(core, made.get("selected_workflows")) | set(pinned))
+    # GitHub reads them back as role.yml@refs/tags/vX.Y.Z (mirror.release_of): a group in that form, already right, is
+    # not written again.
+    admitted = core_releases(core, made.get("selected_workflows")) | releases
+    workflows = sorted(mirror.workflow(core, release) for release in admitted)
     if (made.get("visibility") != "selected" or made.get("allows_public_repositories") or not made.get("restricted_to_workflows")
-            or workflows != sorted(made.get("selected_workflows") or [])):
+            or not mirror.admits_only(core, made.get("selected_workflows"), admitted)):
         github.update_runner_group(org, made["id"], {"visibility": "selected", "allows_public_repositories": False,
                                                      "restricted_to_workflows": True, "selected_workflows": workflows})
-    workflows_kept(github, org, workflows, bootstrap, out)
+    workflows_kept(github, org, core, workflows, bootstrap, out)
     if github.runner_group_repositories(org, made["id"]) != set(repo_ids):
         github.set_runner_group_repositories(org, made["id"], repo_ids)
     out(f"runners: runner group {RUNNER} is for the three repos and {workflow} only")
     return made
 
 
-def workflows_kept(github, org: str, requested: list[str], bootstrap: dict | None, out: Callable[[str], None]) -> None:
+def workflows_kept(github, org: str, core: str, requested: list[str], bootstrap: dict | None, out: Callable[[str], None]) -> None:
     """Whether GitHub kept the group's limit to exactly the workflows requested (role.yml at the releases admitted), read
-    back. Without it any workflow of the three repos could run where the runner App's key is, and nothing in the repos
-    can prove there is none: an old run kept in the Actions history can be re-run with the workflow it had. So a group
-    without the limit is left with no repo in it, and the step stops, on GitHub Team as on Enterprise (the user's
-    decision of 23 November). GitHub documents the limit ("Changing which workflows can access a runner group") for
-    Enterprise Cloud only; on Team, GitHub-hosted runners joined to management's network are the private way."""
+    back. GitHub keeps and returns a workflow sent as `role.yml@vX.Y.Z` in the long form, `role.yml@refs/tags/vX.Y.Z`,
+    so the two count as the same (mirror.release_of); anything else in the list, such as role.yml at a branch or another
+    repo's workflow, is no limit. Without the limit any workflow of the three repos could run where the runner App's
+    key is, and nothing in the repos can prove there is none: an old run kept in the Actions history can be re-run
+    with the workflow it had. So a group without it is left with no repo in it, and the step stops, on GitHub Team as
+    on Enterprise (the user's decision of 23 November). GitHub documents the limit ("Changing which workflows can
+    access a runner group") for Enterprise Cloud only, but a Team organization was seen to keep it and read it back
+    on 2026-11-30; this read-back is what decides, on either plan. Verified only that far: it shows what GitHub stores,
+    not what it enforces. That GitHub then gives a job of a repo's mlz.yml, calling role.yml@vX.Y.Z, a runner in the
+    group, and refuses one from any other workflow, is not verified on Team yet."""
     group = github.runner_group(org, RUNNER) or {}
-    if group.get("restricted_to_workflows") and sorted(group.get("selected_workflows") or []) == sorted(requested):
+    releases = {mirror.release_of(core, w) for w in requested}
+    if group.get("restricted_to_workflows") and None not in releases and mirror.admits_only(core, group.get("selected_workflows"), releases):
         return
     if group.get("id") is not None:
         github.set_runner_group_repositories(org, group["id"], [])
     kept = sorted(group.get("selected_workflows") or []) if group.get("restricted_to_workflows") else []
     lost = (f"{org}'s runner group {RUNNER} is not limited to {' and '.join(requested)}: GitHub "
             + (f"keeps it limited to {', '.join(kept)} instead" if kept else "did not keep its limit to selected workflows"))
+    fix = (f"set it in the organization's Settings, Actions, Runner groups, {RUNNER}, Workflow access (selected workflows: "
+           f"{', '.join(requested)}), then run this step again")
     if bootstrap is not None and github_plan(bootstrap) == "team":
-        raise ConfigError(f"{lost}, which GitHub documents for Enterprise Cloud only. Without it any workflow of the three repos could reach "
-                          f"the runners and the runner App's key, so no repo may use the group now, and no self-hosted runner is made. On "
-                          "GitHub Team, set github.runners.kind: github-hosted in bootstrap.yaml: GitHub's runners, joined to management's "
-                          "network (docs/bootstrap.md, private runners).")
+        raise ConfigError(f"{lost}. GitHub documents that limit for Enterprise Cloud only, though a Team organization was seen to keep it. "
+                          "Without it any workflow of the three repos could reach the runners and the runner App's key, so no repo may use "
+                          f"the group now, and no self-hosted runner is made: {fix}. If GitHub does not keep it, set github.runners.kind: "
+                          "github-hosted in bootstrap.yaml: GitHub's runners, joined to management's network (docs/bootstrap.md, private "
+                          "runners).")
     raise ConfigError(f"{lost}, which GitHub Enterprise allows. Without it any workflow of the three repos could reach the runners and the "
-                      f"runner App's key, so no repo may use the group now: set it in the organization's Settings, Actions, Runner groups, "
-                      f"{RUNNER}, Workflow access (selected workflows: {', '.join(requested)}), then run this step again.")
+                      f"runner App's key, so no repo may use the group now: {fix}.")
 
 
 def upload_app_key(azure, vault_id: str, vault: dict, app_key: Path, out: Callable[[str], None], wait: Callable[[float], None]) -> None:

@@ -141,6 +141,25 @@ class MirrorTest(unittest.TestCase):
     def test_the_workflow_the_repos_call_and_the_group_admits(self):
         self.assertEqual(mirror.workflow("acme/mlz-core", "v0.9.0"), "acme/mlz-core/.github/workflows/role.yml@v0.9.0")
 
+    def test_github_s_long_form_is_the_same_release(self):
+        # Sent as @vX.Y.Z, kept and read back by GitHub as @refs/tags/vX.Y.Z: the same release either way.
+        role = "acme/mlz-core/.github/workflows/role.yml@"
+        self.assertEqual(mirror.release_of("acme/mlz-core", role + "v0.9.0"), "v0.9.0")
+        self.assertEqual(mirror.release_of("acme/mlz-core", role + "refs/tags/v0.9.0"), "v0.9.0")
+        for other in (role + "main", role + "refs/heads/main", role + "refs/heads/v0.9.0", role + "refs/tags/v0.9", role + "refs/tags/v0.9.0-rc1",
+                      "acme/mlz-platform/.github/workflows/mlz.yml@refs/tags/v0.9.0", "fortytwoservices/mlz-core/.github/workflows/role.yml@v0.9.0",
+                      "acme/mlz-core/.github/workflows/role.yml@refs/tags/refs/tags/v0.9.0", "xacme/mlz-core/.github/workflows/role.yml@v0.9.0"):
+            self.assertIsNone(mirror.release_of("acme/mlz-core", other), other)
+
+    def test_a_group_admits_only_these_releases(self):
+        role = "acme/mlz-core/.github/workflows/role.yml@"
+        self.assertTrue(mirror.admits_only("acme/mlz-core", [role + "refs/tags/v0.9.0", role + "v0.9.1"], {"v0.9.0", "v0.9.1"}))
+        self.assertFalse(mirror.admits_only("acme/mlz-core", [role + "refs/tags/v0.9.0"], {"v0.9.0", "v0.9.1"}))  # lacks one
+        self.assertFalse(mirror.admits_only("acme/mlz-core", [role + "refs/tags/v0.9.0", role + "v0.9.1"], {"v0.9.0"}))  # one more
+        self.assertFalse(mirror.admits_only("acme/mlz-core", [role + "refs/tags/v0.9.0", role + "refs/heads/main"], {"v0.9.0"}))  # a branch
+        self.assertFalse(mirror.admits_only("acme/mlz-core", [], {"v0.9.0"}))
+        self.assertFalse(mirror.admits_only("acme/mlz-core", None, {"v0.9.0"}))
+
 
 if __name__ == "__main__":
     unittest.main()

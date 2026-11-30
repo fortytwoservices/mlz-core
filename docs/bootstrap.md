@@ -174,8 +174,11 @@ is therefore not Enterprise's, and this is said to them as it is:
   apply, which need a new approval: change `replan.txt` at the repo's top, or add it if it is not there, with one line
   saying why ([pipelines](pipelines.md#when-the-gate-refuses-replantxt)).
 - **Self-hosted runners only where GitHub keeps the runner group limited to `role.yml`,** which GitHub documents for
-  Enterprise Cloud only. Where it does not, `mlz install runners` stops and the pipelines run on GitHub-hosted runners
-  joined to management's network (`kind: github-hosted`), which GitHub documents for Team ([private runners](#private-runners)).
+  Enterprise Cloud only. A Team organization was seen to store that limit and read it back on 2026-11-30, so
+  `mlz install runners` goes on there as on Enterprise. That GitHub enforces it on Team, letting `role.yml`'s jobs onto
+  the runners and refusing any other workflow's, is not verified yet. Where GitHub does not keep the limit, the step
+  stops and the pipelines run on GitHub-hosted runners joined to management's network (`kind: github-hosted`), which
+  GitHub documents for Team ([private runners](#private-runners)).
 - **Team synchronization** of a team with an Entra ID group needs SAML single sign-on; whether a Team organization has
   it is not verified.
 
@@ -432,11 +435,18 @@ App**, and reads the App's private key from the runners' vault with an identity 
      A repo pinned to anything else, `fortytwoservices/mlz-core` included, stops the step: an organization's
      runner group cannot admit another organization's workflow (GitHub's docs, "Changing which workflows can
      access a runner group").
-     GitHub documents that limit to selected workflows for Enterprise Cloud only. The step reads the group back, and
-     where GitHub did not keep the limit it takes every repo out of the group and stops, on Team as on Enterprise:
-     without it any workflow of the three repos could reach the runners and the runner App's key, and nothing in the
-     repos can show there is none (an old run can be re-run with the workflow it had). On Team, use GitHub-hosted runners
-     then (`kind: github-hosted`, below), which GitHub joins to management's network there too.
+     GitHub documents that limit to selected workflows for Enterprise Cloud only, but a Team organization was seen to
+     keep it on 2026-11-30: GitHub took the group and read the limit back. The step sends each workflow as
+     `role.yml@vX.Y.Z`, as GitHub's docs show it; GitHub keeps and returns it as `role.yml@refs/tags/vX.Y.Z`, and the
+     step counts the two as the same release. It reads the group back, on Team as on Enterprise, and where GitHub did
+     not keep the limit (unrestricted, a workflow other than `role.yml` at a release, such as one at
+     `refs/heads/main`, or a release missing) it takes every repo out of the group and stops: without the limit any
+     workflow of the three repos could reach the runners and the runner App's key, and nothing in the repos can show
+     there is none (an old run can be re-run with the workflow it had). Where GitHub will not keep it, use GitHub-hosted
+     runners (`kind: github-hosted`, below), which GitHub joins to management's network on Team too.
+     Verified so far only up to the group's read-back. Not yet verified, on Team in particular: that GitHub gives a
+     job of a repo's `mlz.yml`, calling `role.yml@vX.Y.Z`, a runner in the group, and that it refuses one from any
+     other workflow. A read-back shows what GitHub stores, not what it enforces.
      A pull request that adds a job of its own to `mlz.yml`, or points it at another `role.yml`, gets no runner
      (decided 2026-11-16; the first customer install is the first test of it). Run by anyone but an owner, the
      step changes nothing and prints the command for one. A group `mlz` made for GitHub-hosted runners is not
