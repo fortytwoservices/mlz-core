@@ -1486,8 +1486,9 @@ def workflows_kept(github, org: str, core: str, requested: list[str], bootstrap:
     with the workflow it had. So a group without it is left with no repo in it, and the step stops, on GitHub Team as
     on Enterprise (the user's decision of 23 November). GitHub documents the limit ("Changing which workflows can
     access a runner group") for Enterprise Cloud only, but a Team organization was seen to keep it and read it back
-    on 2026-11-30; this read-back is what decides, on either plan. Verified only that far: that GitHub then gives a
-    job of a repo's mlz.yml, calling role.yml@vX.Y.Z, a runner in the group is shown by the first runner online."""
+    on 2026-11-30; this read-back is what decides, on either plan. Verified only that far: it shows what GitHub stores,
+    not what it enforces. That GitHub then gives a job of a repo's mlz.yml, calling role.yml@vX.Y.Z, a runner in the
+    group, and refuses one from any other workflow, is not verified on Team yet."""
     group = github.runner_group(org, RUNNER) or {}
     releases = {mirror.release_of(core, w) for w in requested}
     if group.get("restricted_to_workflows") and None not in releases and mirror.admits_only(core, group.get("selected_workflows"), releases):
