@@ -14,6 +14,14 @@ from mlz.upgrade import (GITIGNORE, OWNED, RELEASE_PLEASE_MARKER, WORKFLOW, WRAP
 
 STARTERS = Path(__file__).resolve().parents[2] / "starter"
 CORE = "fortytwoservices/mlz-core"
+
+
+def as_github_keeps(group: dict | None) -> dict | None:
+    """A runner group as GitHub keeps it and reads it back: a workflow sent as role.yml@vX.Y.Z comes back as
+    role.yml@refs/tags/vX.Y.Z (seen on a Team organization on 2026-11-30)."""
+    if group is None or "selected_workflows" not in group:
+        return group
+    return {**group, "selected_workflows": [re.sub(r"@(v[0-9]+\.[0-9]+\.[0-9]+)$", r"@refs/tags/\1", w) for w in group["selected_workflows"] or []]}
 EDITOR = (".vscode/settings.json", ".vscode/extensions.json")
 JETBRAINS = ".idea/jsonSchemas.xml"
 
@@ -67,7 +75,7 @@ class FakeGitHub:
     def runner_group(self, org, name):
         if self.refuse_groups:
             raise ConfigError("gh api orgs/acme/actions/runner-groups: HTTP 403")
-        return self.group if self.group and self.group["name"] == name else None
+        return as_github_keeps(self.group) if self.group and self.group["name"] == name else None
 
     def update_runner_group(self, org, group, body):
         self.writes.append(("runner group", org, group, body))
@@ -421,9 +429,26 @@ class UpgradeTest(unittest.TestCase):
         self.assertEqual(github.writes[1][0], "branch")  # then the pull request
         self.assertIn(f"acme: the runner group mlz admits {CORE}/.github/workflows/role.yml@v0.1.7", printed)
 
+    def test_a_group_in_github_s_long_form_keeps_its_releases(self):
+        # GitHub reads role.yml@vX.Y.Z back as role.yml@refs/tags/vX.Y.Z: the releases it admits stay, for the repos not
+        # yet upgraded, and the target joins them.
+        older = [f"{CORE}/.github/workflows/role.yml@refs/tags/v0.1.5", f"{CORE}/.github/workflows/role.yml@refs/tags/v0.1.6"]
+        group = {"name": "mlz", "id": 7, "restricted_to_workflows": True, "selected_workflows": older}
+        github = FakeGitHub(caller("governance", "v0.1.6"), {"v0.1.6": "", "v0.1.7": ""}, group=group)
+        self.run_upgrade(github)
+        self.assertEqual(github.writes[0], ("runner group", "acme", 7, {"restricted_to_workflows": True, "selected_workflows": [
+            f"{CORE}/.github/workflows/role.yml@v0.1.5", f"{CORE}/.github/workflows/role.yml@v0.1.6", f"{CORE}/.github/workflows/role.yml@v0.1.7"]}))
+        # A group that admits the target already, in either form, is not written again.
+        for form in ("v0.1.7", "refs/tags/v0.1.7"):
+            group = {"name": "mlz", "id": 7, "restricted_to_workflows": True, "selected_workflows": [*older, f"{CORE}/.github/workflows/role.yml@{form}"]}
+            github = FakeGitHub(caller("governance", "v0.1.6"), {"v0.1.6": "", "v0.1.7": ""}, group=group)
+            self.run_upgrade(github)
+            self.assertNotIn("runner group", [write[0] for write in github.writes])
+
     def test_the_group_keeps_only_mlz_core_s_releases(self):
         group = {"name": "mlz", "id": 7, "restricted_to_workflows": True,
-                 "selected_workflows": [f"{CORE}/.github/workflows/role.yml@refs/heads/main", "acme/mlz-platform/.github/workflows/mlz.yml@refs/heads/main"]}
+                 "selected_workflows": [f"{CORE}/.github/workflows/role.yml@refs/heads/main", "acme/mlz-platform/.github/workflows/mlz.yml@refs/heads/main",
+                                        "acme/mlz-platform/.github/workflows/mlz.yml@refs/tags/v0.1.6"]}
         github = FakeGitHub(caller("governance", "v0.1.6"), {"v0.1.6": "", "v0.1.7": ""}, group=group)
         self.run_upgrade(github)
         self.assertEqual(github.writes[0][3]["selected_workflows"], [f"{CORE}/.github/workflows/role.yml@v0.1.7"])

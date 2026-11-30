@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -40,6 +41,14 @@ BOOTSTRAP = """github:
 """
 REPOS = {"governance": "acme/mlz-governance", "platform": "acme/mlz-platform", "vending": "acme/mlz-vending"}
 CORE_COPY = "acme/mlz-core"  # the organization's copy of mlz-core
+
+
+def as_github_keeps(group: dict | None) -> dict | None:
+    """A runner group as GitHub keeps it and reads it back: a workflow sent as role.yml@vX.Y.Z comes back as
+    role.yml@refs/tags/vX.Y.Z (seen on a Team organization on 2026-11-30)."""
+    if group is None or "selected_workflows" not in group:
+        return group
+    return {**group, "selected_workflows": [re.sub(r"@(v[0-9]+\.[0-9]+\.[0-9]+)$", r"@refs/tags/\1", w) for w in group["selected_workflows"] or []]}
 
 
 WORKFLOW = ".github/workflows/mlz.yml"
@@ -368,11 +377,11 @@ class RunnersGitHub(FakeGitHub):
         return self.configurations[-1]
 
     def runner_group(self, org, name):
-        return next((g for g in self.groups if g["name"] == name), None)
+        return as_github_keeps(next((g for g in self.groups if g["name"] == name), None))
 
     def create_runner_group(self, org, body):
         self.calls.append(("group", body))
-        self.groups.append({**body, "id": 7})
+        self.groups.append(as_github_keeps({**body, "id": 7}))  # as GitHub keeps it, and answers
         self.group_repositories[7] = set(body["selected_repository_ids"])
         return self.groups[-1]
 
@@ -380,7 +389,7 @@ class RunnersGitHub(FakeGitHub):
         self.calls.append(("update group", body))
         for found in self.groups:
             if found["id"] == group:
-                found.update(body)  # as GitHub keeps it
+                found.update(as_github_keeps(body))  # as GitHub keeps it
 
     def runner_group_repositories(self, org, group):
         return self.group_repositories.get(group, set())
@@ -1895,14 +1904,16 @@ class InstallTest(unittest.TestCase):
                 super().update_runner_group(org, group, {**body, "restricted_to_workflows": False, "selected_workflows": []})
         role = mirror.workflow(CORE_COPY, install.release())
         # On Team: no self-hosted runners without the limit (the user's decision of 23 November). The group GitHub made
-        # keeps no repo, and the step names GitHub-hosted runners, Team's private way.
+        # keeps no repo; the step says how to set the limit, and names GitHub-hosted runners for when GitHub will not keep it.
         self.team()
         _, team = install.settings(self.folder)
         github = Unlimited()
         with self.assertRaisesRegex(ConfigError, f"acme's runner group mlz is not limited to {role}: GitHub did not keep its limit to selected "
-                                                 "workflows, which GitHub documents for Enterprise Cloud only. Without it any workflow of the three "
-                                                 "repos could reach the runners and the runner App's key, so no repo may use the group now, and no "
-                                                 "self-hosted runner is made. On GitHub Team, set github.runners.kind: github-hosted"):
+                                                 "workflows. GitHub documents that limit for Enterprise Cloud only, though a Team organization was "
+                                                 "seen to keep it. Without it any workflow of the three repos could reach the runners and the runner "
+                                                 "App's key, so no repo may use the group now, and no self-hosted runner is made: set it in the "
+                                                 "organization's Settings, Actions, Runner groups, mlz, Workflow access .*If GitHub does not keep "
+                                                 "it, set github.runners.kind: github-hosted"):
             install.self_hosted_group(github, "acme", REPOS, CORE_COPY, self.out, team)
         self.assertEqual(github.group_repositories[7], set())
         # On Enterprise it holds, so a group without it stops the step too, for a group made now and for one that was there.
@@ -1926,6 +1937,59 @@ class InstallTest(unittest.TestCase):
                 return super().create_runner_group(org, {**body, "selected_workflows": [*body["selected_workflows"], "acme/mlz-platform/.github/workflows/mlz.yml@refs/heads/main"]})
         with self.assertRaisesRegex(ConfigError, f"is not limited to {role}: GitHub keeps it limited to .*mlz.yml@refs/heads/main instead"):
             install.self_hosted_group(Wider(), "acme", REPOS, CORE_COPY, self.out)
+
+    def test_github_s_long_form_of_a_release_is_the_release_sent(self):
+        # GitHub keeps role.yml@vX.Y.Z as role.yml@refs/tags/vX.Y.Z (RunnersGitHub answers so). A group made now is read
+        # back as kept, on Team as on Enterprise, and the repos are added.
+        role = mirror.workflow(CORE_COPY, install.release())
+        for plan in ("enterprise", "team"):
+            if plan == "team":
+                self.team()
+            _, bootstrap = install.settings(self.folder)
+            github = RunnersGitHub()
+            install.self_hosted_group(github, "acme", REPOS, CORE_COPY, self.out, bootstrap)
+            self.assertEqual(github.groups[0]["selected_workflows"], [f"acme/mlz-core/.github/workflows/role.yml@refs/tags/{install.release()}"])
+            self.assertEqual(github.calls[0], ("group", {"name": "mlz", "visibility": "selected", "selected_repository_ids": [],
+                                                         "allows_public_repositories": False, "restricted_to_workflows": True,
+                                                         "selected_workflows": [role]}))  # sent in the short form
+            self.assertEqual(github.group_repositories[7], {101, 102, 103})
+            # Run again, the group GitHub keeps in the long form is already right: nothing is written.
+            github.calls.clear()
+            install.self_hosted_group(github, "acme", REPOS, CORE_COPY, self.out, bootstrap)
+            self.assertEqual(github.calls, [])
+
+    def test_a_group_in_github_s_long_form_keeps_its_releases_and_loses_anything_else(self):
+        older = "acme/mlz-core/.github/workflows/role.yml@refs/tags/v0.1.0"
+        for others in ([], ["acme/mlz-core/.github/workflows/role.yml@refs/heads/main"], ["acme/mlz-platform/.github/workflows/mlz.yml@refs/tags/v0.1.0"],
+                       ["fortytwoservices/mlz-core/.github/workflows/role.yml@refs/tags/v0.1.0"]):
+            github = RunnersGitHub(groups=[{"name": "mlz", "id": 7, "visibility": "selected", "restricted_to_workflows": True,
+                                            "selected_workflows": [older, *others]}])
+            github.group_repositories[7] = {101, 102, 103}
+            install.self_hosted_group(github, "acme", REPOS, CORE_COPY, self.out)
+            self.assertEqual(github.calls, [("update group", {"visibility": "selected", "allows_public_repositories": False, "restricted_to_workflows": True,
+                                                              "selected_workflows": sorted(["acme/mlz-core/.github/workflows/role.yml@v0.1.0",
+                                                                                            mirror.workflow(CORE_COPY, install.release())])})])
+
+    def test_a_long_form_that_is_no_release_is_no_limit(self):
+        # role.yml at a branch, in GitHub's long form, beside the release asked for: the read-back is not the limit.
+        class Branch(RunnersGitHub):
+            def create_runner_group(self, org, body):
+                return super().create_runner_group(org, {**body, "selected_workflows": [*body["selected_workflows"],
+                                                                                         "acme/mlz-core/.github/workflows/role.yml@refs/heads/main"]})
+        github = Branch()
+        with self.assertRaisesRegex(ConfigError, "GitHub keeps it limited to .*role.yml@refs/heads/main.*role.yml@refs/tags/"):
+            install.self_hosted_group(github, "acme", REPOS, CORE_COPY, self.out)
+        self.assertEqual(github.group_repositories[7], set())
+
+        # And a read-back that lacks a release asked for.
+        class Lacking(RunnersGitHub):
+            def create_runner_group(self, org, body):
+                return super().create_runner_group(org, {**body, "selected_workflows": body["selected_workflows"][:1]})
+        github = Lacking(pins={"acme/mlz-governance": "v0.8.0"})
+        github.tags.add((CORE_COPY, "v0.8.0"))
+        with self.assertRaisesRegex(ConfigError, "is not limited to .*@v0.8.0.*: GitHub keeps it limited to [^,]*role.yml@refs/tags/v[0-9.]+ instead"):
+            install.self_hosted_group(github, "acme", REPOS, CORE_COPY, self.out)
+        self.assertEqual(github.group_repositories[7], set())
 
     def test_a_new_release_is_admitted_beside_those_the_group_admits_already(self):
         self.self_hosted()

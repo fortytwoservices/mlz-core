@@ -312,16 +312,17 @@ def admit_release(github, org: str, core: str, target: str, out: Callable[[str],
     admits already stay, for the repos still on them; any other workflow goes, as mlz install runners does. told,
     shared by the repos of one run, holds the (organization, workflow) pairs whose owner's step was printed already:
     the step is printed once, while the group is read and kept up to date for every repo."""
-    prefix = mirror.workflow(core, "")
-    workflow = prefix + target
+    workflow = mirror.workflow(core, target)
     try:
         group = github.runner_group(org, RUNNER_GROUP)
         if group is None or not group.get("restricted_to_workflows"):
             return
+        # GitHub reads the releases back as role.yml@refs/tags/vX.Y.Z: the same releases, sent again in the short form.
         admitted = group.get("selected_workflows") or []
-        wanted = sorted({w for w in admitted if w.startswith(prefix) and version(w[len(prefix):])} | {workflow})
-        if wanted == sorted(admitted):
+        releases = {release for release in (mirror.release_of(core, w) for w in admitted) if release} | {target}
+        if mirror.admits_only(core, admitted, releases):
             return
+        wanted = sorted(mirror.workflow(core, release) for release in releases)
         github.update_runner_group(org, group["id"], {"restricted_to_workflows": True, "selected_workflows": wanted})
         out(f"{org}: the runner group {RUNNER_GROUP} admits {workflow}")
     except ConfigError:
