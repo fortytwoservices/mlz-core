@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.4](https://github.com/fortytwoservices/mlz-core/compare/v0.16.3...v0.16.4) (2026-11-30)
+
+
+### Bug Fixes
+
+* **install:** the runner group's workflows count as the same release in GitHub's long form ([#156](https://github.com/fortytwoservices/mlz-core/issues/156)) ([3f88c22](https://github.com/fortytwoservices/mlz-core/commit/3f88c228e187a8d35fc5032b307335779eb02925))
+
 ## [0.16.3](https://github.com/fortytwoservices/mlz-core/compare/v0.16.2...v0.16.3) (2026-11-25)
 
 
