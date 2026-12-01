@@ -49,6 +49,10 @@ REFUSED = 3  # exit code: the plan does something the pipeline never applies
 # policy is only replaced when its name, resource group or region changes; a release that does that ships
 # its own migration step.
 FIREWALL_POLICY = re.compile(r"^microsoft\.network/firewallpolicies@", re.IGNORECASE)
+# Governance's management resource group: a template change that renames it replaces it, which deletes everything in it,
+# the workspace and its logs included, and ALZ's DenyAction-DeleteUAMIAMA refuses deleting the monitoring agent's
+# identity in it. Not refused, as a rename may be meant: the summary says what to do first (docs/governance.md).
+MANAGEMENT_GROUP = "azapi_resource.management_resource_group"
 
 
 def resource_type(address: str) -> str:
@@ -190,6 +194,16 @@ def main(plan_file: str, stack: str, summary_file: str, changes_file: str) -> in
     state = [(kind, label) for kind, _, label, _ in records if kind in STATE_ONLY]
 
     lines = []
+    if any(address == MANAGEMENT_GROUP and kind in ("replace", "destroy") for kind, address, _, _ in resources):
+        print(f"::warning::{stack}: this plan deletes or replaces management's resource group: see docs/governance.md, Operating notes, "
+              "before approving it.", file=sys.stderr)
+        lines += [
+            f"**Before approving:** this plan deletes or replaces management's resource group (`{MANAGEMENT_GROUP}`), with "
+            "everything in it: the workspace and its logs, and the monitoring agent's identity, whose delete ALZ's "
+            "`DenyAction-DeleteUAMIAMA` refuses. Exempt the old resource group from that assignment first "
+            "(docs/governance.md, Operating notes).",
+            "",
+        ]
     for kind, name, label in refused:
         verb = "replaces" if kind == "replace" else "deletes"
         lines += [

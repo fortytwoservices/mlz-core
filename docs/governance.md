@@ -136,3 +136,14 @@ most 24.
   `az policy exemption create --name tmp-rename-ama-identity --scope <old identity ID>
   --policy-assignment <the assignment's ID> --exemption-category Waiver --expires-on <in 3 hours>`.
   Met in the canary on 2 November 2026, when the region codes in names changed to Microsoft's.
+- **Renaming management's resource group is blocked the same way, and deletes what is in it.** A change to the
+  naming template that renames the group (dropping `{region}`, say) replaces it: Terraform deletes the old group, with
+  the workspace and its logs, the monitoring agent's identity and the data collection rules, then makes the new one.
+  `DenyAction-DeleteUAMIAMA` refuses that delete because of the identity inside, so exempt the old resource group
+  from that assignment for a few hours before the apply, then apply:
+  `az policy exemption create --name tmp-rename-management-group --scope /subscriptions/<management subscription ID>/resourceGroups/<old group name>
+  --policy-assignment <the assignment's ID> --exemption-category Waiver --expires-on <in 3 hours>`.
+  The exemption goes with the group. A governance plan that replaces the group points here in its summary. The log
+  destination role is assignable in the management subscription, not the group, so it survives the rename. Before
+  that fix (met on 26 November 2026), the next apply failed until
+  `terraform state rm 'azapi_resource.workspace_destination_role[0]'`.
