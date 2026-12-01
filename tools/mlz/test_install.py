@@ -294,10 +294,25 @@ class FakeTerraform:
         }[name])
 
 
+CONNECTIVITY = "/subscriptions/00000000-0000-0000-0000-000000000002"
+FIREWALL_POLICIES = f"{CONNECTIVITY}/providers/Microsoft.Network/firewallPolicies"
+FIREWALL_POLICY = f"{CONNECTIVITY}/resourceGroups/rg-acme-hub-pd-nwe-01/providers/Microsoft.Network/firewallPolicies/afwp-acme-hub-pd-nwe-01"
+
+
+def runner_rules(state="Succeeded", collections=("required-network", "runners-network", "runners-application", "platform-application")):
+    """The hub's firewall policy, as the platform's firewall-rules stack leaves it: its group platform, provisioned."""
+    return {FIREWALL_POLICIES: {"value": [{"id": FIREWALL_POLICY, "name": "afwp-acme-hub-pd-nwe-01"}]},
+            f"{FIREWALL_POLICY}/ruleCollectionGroups/platform": {"properties": {
+                "provisioningState": state, "ruleCollections": [{"name": name} for name in collections]}}}
+
+
 class FakeAzure:
-    def __init__(self, parents=None, resources=None):
+    def __init__(self, parents=None, resources=None, firewall=True):
         self._parents = parents or {}
-        self.resources = resources or {}
+        # The hub's firewall lets the runners out, unless firewall=False: a policy with no group (as the hub module
+        # makes it, before the firewall-rules stack applies), or a dict of resources instead.
+        rules = runner_rules() if firewall is True else {FIREWALL_POLICIES: {"value": [{"id": FIREWALL_POLICY}]}} if firewall is False else firewall
+        self.resources = {**rules, **(resources or {})}
         self.moves = []
 
     def parents(self):
@@ -308,6 +323,9 @@ class FakeAzure:
 
     def resource(self, resource_id, api_version):
         return self.resources.get(resource_id)
+
+    def request(self, method, url, body=None):
+        return self.resources.get(url.split("?")[0], {}) if method == "GET" else {}
 
 
 TENANT = "00000000-0000-0000-0000-0000000000aa"
@@ -438,7 +456,7 @@ def refused(code, message, status=403):
 class SelfHostedAzure(FakeAzure):
     """Management's network, the bootstrap's vault, Key Vault's data plane and the subscription's prerequisites."""
 
-    def __init__(self, secret=False, endpoint=True, refusals=(), feature="Registered", accepted=False, vault=True, subnet=True):
+    def __init__(self, secret=False, endpoint=True, refusals=(), feature="Registered", accepted=False, vault=True, subnet=True, firewall=True):
         resources = {}
         if subnet:
             resources[RUNNERS_SUBNET] = {"name": "snet-runners"}
@@ -449,7 +467,7 @@ class SelfHostedAzure(FakeAzure):
             resources[f"{VAULT}/secrets/github-runner-app-key"] = {"name": "github-runner-app-key"}
         if endpoint:
             resources[STATE_ENDPOINT] = {"properties": {"provisioningState": "Succeeded"}}
-        super().__init__(resources=resources)
+        super().__init__(resources=resources, firewall=firewall)
         self.refusals, self.feature, self.accepted = list(refusals), feature, accepted
         self.calls, self.uploads = [], []
 
@@ -457,12 +475,14 @@ class SelfHostedAzure(FakeAzure):
         return "33333333-3333-3333-3333-333333333333"
 
     def request(self, method, url, body=None):
+        if method == "GET" and url.split("?")[0] == FIREWALL_POLICIES:
+            return super().request(method, url, body)  # read only, and outside calls: the steps' writes are what the tests follow
         self.calls.append((method, url.split("?")[0], body))
         if method == "GET" and url.split("?")[0].endswith("/agreements/current"):
             return {"name": "ubuntu-latest-gen2", "properties": {"accepted": self.accepted, "signature": "SIGNED"}}
         if method == "GET" and "/features/EncryptionAtHost" in url:
             return {"properties": {"state": self.feature}}
-        return {}
+        return super().request(method, url, body)
 
     def vault(self, method, url, body=None):
         if self.refusals:
@@ -471,11 +491,11 @@ class SelfHostedAzure(FakeAzure):
         return {}
 
 
-def runners_azure(endpoint=True):
+def runners_azure(endpoint=True, firewall=True):
     resources = {NETWORK_SETTINGS: {"tags": {"GitHubId": "GHID123"}}}
     if endpoint:
         resources[STATE_ENDPOINT] = {"properties": {"provisioningState": "Succeeded"}}
-    return FakeAzure(resources=resources)
+    return FakeAzure(resources=resources, firewall=firewall)
 
 
 class InstallTest(unittest.TestCase):
@@ -1594,6 +1614,15 @@ class InstallTest(unittest.TestCase):
     def hosted(self, runners: str = ""):
         (self.folder / "bootstrap.yaml").write_text(BOOTSTRAP + "  runners:\n    kind: github-hosted\n" + runners)
 
+    def test_github_hosted_runners_wait_for_the_hub_s_firewall_too(self):
+        # GitHub's runners joined to management's network go out through the hub's firewall as well.
+        self.hosted()
+        github = RunnersGitHub()
+        with self.assertRaisesRegex(ConfigError, "the hub's firewall has no rules for the runners yet.*If that contract's pull request in "
+                                                 "acme/mlz-platform is still open, merge it \\(gh pr list -R acme/mlz-platform\\)"):
+            install.step_runners(github, runners_azure(firewall=False), self.folder, self.out)
+        self.assertEqual(github.calls, [])
+
     def test_the_runners_step_makes_the_three_and_moves_the_repos_onto_them(self):
         self.hosted()
         github = RunnersGitHub()
@@ -1796,6 +1825,62 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(azure.uploads, [])
         self.assertFalse(any("Delete the .pem file now" in line for line in self.printed))
         self.assertEqual([method for method, _, _ in azure.calls][-2:], ["PATCH", "DELETE"])  # cleaned up all the same
+
+    def test_runners_wait_for_the_hub_s_firewall_to_let_them_out(self):
+        # Management's network goes out only through the hub's firewall. Until the platform's firewall-rules stack has
+        # applied (after vending's contract), its policy holds nothing for the runners and denies everything: a runner
+        # could not reach GitHub to register. Nothing is made, nothing stored, nothing applied.
+        key = self.self_hosted()
+        missing = {"no group": False,
+                   "one collection": runner_rules(collections=("required-network", "runners-network")),
+                   "still provisioning": runner_rules(state="Updating"),
+                   "no policy at all": {FIREWALL_POLICIES: {"value": []}}}
+        for case, firewall in missing.items():
+            github, azure = RunnersGitHub(), SelfHostedAzure(firewall=firewall)
+            with self.assertRaisesRegex(ConfigError, "runners: the hub's firewall has no rules for the runners yet \\(rule collection group "
+                                                     "platform, with runners-application and runners-network.*vending's contract "
+                                                     "\\(_generated/vending.yaml\\) in acme/mlz-platform", msg=case):
+                apply, _ = self.run_self_hosted(github, azure, key)
+            self.assertEqual((github.calls, azure.calls, azure.uploads), ([], [], []), case)
+        # With the rules there, the step goes on to the group, the key and the apply.
+        github, azure = RunnersGitHub(), SelfHostedAzure(secret=True, accepted=True)
+        apply, _ = self.run_self_hosted(github, azure)
+        apply.assert_called_once()
+        self.assertEqual(github.calls[0][0], "group")
+
+    def test_on_team_the_firewall_waits_for_a_person_to_merge_vending_s_contract(self):
+        self.self_hosted()
+        bootstrap = self.folder / "bootstrap.yaml"
+        bootstrap.write_text(bootstrap.read_text().replace("  reviewers: [acme-lead]\n", "").replace("  app: acme-mlz\n", "  app: acme-mlz\n  plan: team\n"))
+        with self.assertRaisesRegex(ConfigError, "On GitHub Team that contract's pull request in acme/mlz-platform waits for a person: merge it "
+                                                 "\\(gh pr list -R acme/mlz-platform\\), let the platform's pipeline apply on main, then run "
+                                                 "this step again."):
+            self.run_self_hosted(RunnersGitHub(), SelfHostedAzure(secret=True, firewall=False))
+
+    def test_a_sign_in_that_may_not_read_the_firewall_is_told_so(self):
+        self.self_hosted()
+
+        class Refusing(SelfHostedAzure):
+            def request(self, method, url, body=None):
+                if url.split("?")[0] == FIREWALL_POLICIES:
+                    raise urllib.error.HTTPError(url, 403, "Forbidden", {}, io.BytesIO(b"{}"))
+                return super().request(method, url, body)
+        with self.assertRaisesRegex(ConfigError, "may not read the firewall policies in the connectivity subscription "
+                                                 "\\(00000000-0000-0000-0000-000000000002\\).*Reader there"):
+            self.run_self_hosted(RunnersGitHub(), Refusing(secret=True))
+
+    def test_the_rules_are_found_by_what_they_hold_on_any_page(self):
+        # A hub file's names: may name the policy, and the connectivity subscription may hold others: found by its group.
+        other = f"{CONNECTIVITY}/resourceGroups/rg-other/providers/Microsoft.Network/firewallPolicies/afwp-other"
+        firewall = {**runner_rules(),
+                    FIREWALL_POLICIES: {"value": [{"id": other}], "nextLink": f"https://management.azure.com{FIREWALL_POLICIES}2"},
+                    f"{FIREWALL_POLICIES}2": {"value": [{"id": FIREWALL_POLICY}]}}
+
+        class Paged(FakeAzure):
+            def request(self, method, url, body=None):
+                return super().request(method, url.replace("https://management.azure.com", ""), body)
+        install.runners_firewall(Paged(firewall=firewall), {"subscriptions": {"connectivity": "00000000-0000-0000-0000-000000000002"}},
+                                 {"github": {"organization": "acme", "repositories": {"governance": "g", "platform": "p", "vending": "v"}}})
 
     def test_the_group_admits_the_releases_the_repos_pin(self):
         self.self_hosted()

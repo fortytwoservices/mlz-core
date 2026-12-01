@@ -1253,6 +1253,49 @@ def step_runners(github, azure, folder: Path, out: Callable[[str], None] = print
         self_hosted_runners(github, azure, terraform, folder, app_key, yes, out, wait)
 
 
+FIREWALL_API = "2024-07-01"
+# The firewall rules' stack puts what the runners reach in the primary hub's group platform, as these two
+# collections (tools/mlz/firewall.py, RUNNERS): GitHub's Actions domains, Terraform, Entra ID and Resource Manager.
+RUNNER_RULES = ("platform", ("runners-application", "runners-network"))
+
+
+def runners_firewall(azure, customer: dict, bootstrap: dict) -> None:
+    """Whether the hub's firewall lets the runners out: management's network goes out only through it, and a policy
+    with no rules for them denies everything, so a runner could not reach GitHub, not even to register (met at a
+    customer's first install: curl exit 35 on api.github.com). Read from Azure: any firewall policy in the
+    connectivity subscription whose group platform holds the runners' two collections, provisioned. Found by its
+    contents, not its name, as a hub file's names: may name the policy, and this step does not read the platform repo.
+    ConfigError, saying what to do, when there is none."""
+    connectivity = f"/subscriptions/{customer['subscriptions']['connectivity']}"
+    group, wanted = RUNNER_RULES
+    url = f"{connectivity}/providers/Microsoft.Network/firewallPolicies?api-version={FIREWALL_API}"
+    try:
+        while url:
+            page = azure.request("GET", url)
+            for policy in page.get("value") or []:
+                found = azure.resource(f"{policy['id']}/ruleCollectionGroups/{group}", FIREWALL_API) or {}
+                properties = found.get("properties") or {}
+                collections = {collection.get("name") for collection in properties.get("ruleCollections") or []}
+                if properties.get("provisioningState") == "Succeeded" and set(wanted) <= collections:
+                    return
+            url = page.get("nextLink")
+    except urllib.error.HTTPError as error:
+        if error.code != 403:
+            raise
+        raise ConfigError(f"runners: this sign-in may not read the firewall policies in the connectivity subscription "
+                          f"({customer['subscriptions']['connectivity']}), so whether the hub's firewall lets the runners out cannot be told. "
+                          "Run this step as someone with Reader there.") from None
+    platform_repo = repositories(bootstrap)["platform"]
+    waits = (f"On GitHub Team that contract's pull request in {platform_repo} waits for a person: merge it (gh pr list -R {platform_repo}), "
+             if github_plan(bootstrap) == "team" else
+             f"If that contract's pull request in {platform_repo} is still open, merge it (gh pr list -R {platform_repo}); ")
+    raise ConfigError(f"runners: the hub's firewall has no rules for the runners yet (rule collection group {group}, with {' and '.join(wanted)}, "
+                      "in the connectivity subscription's firewall policy). Management's network goes out only through it, so the runners "
+                      "could not reach GitHub, not even to register. The platform's firewall-rules stack makes those rules, and it waits for "
+                      f"vending's contract (_generated/vending.yaml) in {platform_repo}. {waits}let the platform's pipeline apply on main, "
+                      "then run this step again.")
+
+
 def github_hosted_runners(github, azure, folder: Path, out: Callable[[str], None] = print) -> None:
     """GitHub-hosted runners joined to management's network. In the customer's organization: a network
     configuration naming the network settings resource in management's network, a runner group for the three
@@ -1273,6 +1316,7 @@ def github_hosted_runners(github, azure, folder: Path, out: Callable[[str], None
     if not github_id:
         raise ConfigError(f"management's network has no GitHub network settings yet ({settings_name}): the platform's management stack makes it. "
                           "Run the platform's pipeline on main, then this step again.")
+    runners_firewall(azure, customer, bootstrap)
     endpoint = azure.resource(f"{management}/resourceGroups/{named['resource_group']}/providers/Microsoft.Network/privateEndpoints/{named['state_endpoint']}", "2024-07-01")
     ready = ((endpoint or {}).get("properties") or {}).get("provisioningState") == "Succeeded"
     waiting = "the state account has no private endpoint yet, and the runner reaches the state only through it: run mlz install bootstrap again"
@@ -1349,8 +1393,8 @@ def self_hosted_runners(github, azure, terraform, folder: Path, app_key: Path | 
     deploys (az-tf-mlz-github-runners), registered as the customer's runner App into the organization's runner
     group mlz. The group admits only the three repos, and only role.yml in the organization's copy of mlz-core
     (tools/mlz/mirror.py) at the releases they pin, so a pull request cannot put a job of its own on the runners,
-    where the App's key is within reach (decided 2026-11-16). In order: the group, the App's key into the bootstrap's vault, the subscription's prerequisites,
-    the bootstrap's apply, and once a runner is online, the repos' switch."""
+    where the App's key is within reach (decided 2026-11-16). In order: the hub's firewall rules for the runners checked, the group, the App's
+    key into the bootstrap's vault, the subscription's prerequisites, the bootstrap's apply, and once a runner is online, the repos' switch."""
     customer, bootstrap = settings(folder)
     runners = runner_settings(bootstrap)
     org, repos, core = bootstrap["github"]["organization"], repositories(bootstrap), core_repository(bootstrap)
@@ -1369,6 +1413,9 @@ def self_hosted_runners(github, azure, terraform, folder: Path, app_key: Path | 
     if vault is None:
         raise ConfigError(f"the runners' vault {named['key_vault']} is not there yet: the bootstrap makes it once management's network and the "
                           "hub's zones exist. Run mlz install bootstrap again, then this step.")
+    # Before the group, the key and the apply: runners deployed while the firewall holds nothing for them fail to
+    # register, and the scale set is left to be replaced.
+    runners_firewall(azure, customer, bootstrap)
 
     group = self_hosted_group(github, org, repos, core, out, bootstrap)
     if group is None:
