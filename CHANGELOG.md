@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.16.5](https://github.com/fortytwoservices/mlz-core/compare/v0.16.4...v0.16.5) (2026-12-01)
+
+
+### Bug Fixes
+
+* **governance:** the log destination role survives a rename of management's resource group ([#159](https://github.com/fortytwoservices/mlz-core/issues/159)) ([44de32b](https://github.com/fortytwoservices/mlz-core/commit/44de32b2bdef1edf9ab9afd89f770211d06e6a89))
+* **install:** the runners wait for the hub's firewall to let them out ([#158](https://github.com/fortytwoservices/mlz-core/issues/158)) ([cab702f](https://github.com/fortytwoservices/mlz-core/commit/cab702fd65e27f8d17359540030a0f92ab0fd935))
+
 ## [0.16.4](https://github.com/fortytwoservices/mlz-core/compare/v0.16.3...v0.16.4) (2026-11-30)
 
 
