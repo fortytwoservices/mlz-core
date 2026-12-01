@@ -283,8 +283,10 @@ in the order they happen, and stop at the first that does not hold:
 5. The first pull request in each role repo: `<role> / planned` reports and is required; after the merge, the run on
    `main` applies only the plan the pull request showed.
 6. The first contract pull request waits for a code owner; once approved and merged, its run on `main` applies.
-7. `mlz install runners`, once the platform's first apply has made management's network and `mlz install bootstrap` has
-   run again for the state account's endpoint and the runners' vault ([private runners](#private-runners)): for
+7. `mlz install runners`, once the platform's first apply has made management's network, `mlz install bootstrap` has
+   run again for the state account's endpoint and the runners' vault, and vending's first contract pull request in the
+   platform repo has been merged by hand and applied, which gives the hub's firewall the runners' rules
+   ([private runners](#private-runners)): for
    self-hosted runners, whether GitHub keeps the runner group's limit to `role.yml` (the step reads it back; without it,
    it takes the repos out of the group and stops, and the customer moves to `kind: github-hosted`); for GitHub-hosted
    ones, the network configuration (Azure private networking is documented for organization owners on Team).
@@ -406,10 +408,20 @@ The EA assignment is named after the scope and the identity, so sending the comm
 
 ### Private runners
 
-The pipelines' Azure jobs (`plan`, `apply`, `publish`) move onto runners in management's network once the
-platform's first apply has built it and the bootstrap has run again, for the state account's private endpoint and
-the runners' vault ([below](#running-it-again)): `mlz install runners --settings <dir> --tenant <id>`. Then the
-state is reached through its private endpoint. `bootstrap.yaml`'s `github.runners` says which kind of runner.
+The pipelines' Azure jobs (`plan`, `apply`, `publish`) move onto runners in management's network once these are in
+place: `mlz install runners --settings <dir> --tenant <id>`. Then the state is reached through its private endpoint.
+`bootstrap.yaml`'s `github.runners` says which kind of runner.
+
+- **The platform's first apply** has built management's network, and the bootstrap has run again for the state
+  account's private endpoint and the runners' vault ([below](#running-it-again)).
+- **The platform's firewall-rules stack has applied** (vending's contract merged in the platform repo). Management's
+  network goes out only through the hub's firewall, whose policy denies everything until that stack gives it the
+  runners' rules: group `platform`, collections `runners-application` and `runners-network` (GitHub's Actions
+  domains, Terraform, Entra ID and Resource Manager). That stack waits for vending's contract,
+  `_generated/vending.yaml`, in the platform repo. On GitHub Team a person merges the contract's pull request
+  (`gh pr list -R <platform repo>`); the platform's run on `main` then applies the rules. The step reads the policy
+  from Azure, for either kind of runner, and stops until the rules are there: a self-hosted runner deployed before
+  them cannot reach GitHub to register, and its scale set has to be replaced.
 
 #### Self-hosted runners, the default
 
@@ -430,6 +442,8 @@ App**, and reads the App's private key from the runners' vault with an identity 
    management subscription; the organization owner may be a Fortytwo engineer during the install, or the
    customer's owner runs this one step.
 3. **What the step does,** in order, stopping where something is missing and saying what:
+   - **The hub's firewall,** read: its policy must already hold the runners' rules ([above](#private-runners)), or
+     nothing else is done.
    - In GitHub, the **runner group `mlz`**: only the three repos may use it, and only jobs defined in `role.yml`
      in the organization's copy of mlz-core, at the releases the repos pin (`acme/mlz-core/.github/workflows/role.yml@v0.9.0`).
      A repo pinned to anything else, `fortytwoservices/mlz-core` included, stops the step: an organization's

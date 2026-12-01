@@ -229,7 +229,10 @@ none: it plans its one stack whole on every pull request, so any pull request wi
 ### Contracts and the bypass team
 
 - **Contracts:** a code owner approves each contract pull request, like any other change. `_generated/` has the
-  platform team as its code owner on Team, and `merge` does not run there.
+  platform team as its code owner on Team, and `merge` does not run there. So an install on Team must merge each
+  contract pull request by hand, the first ones included. The first in the platform repo, vending's, is what gives the
+  hub's firewall its rules: the firewall-rules stack builds nothing until it is there, and until then the firewall
+  lets nothing out of management's network, the private runners included ([bootstrap](bootstrap.md#private-runners)).
 - **The bypass team** may still merge a pull request without a code owner's approval, which on Team skips the only
   person. Its merge applies what the pull request's run showed. When GitHub's record of the past day shows the bypass,
   the run's page names who used it, and so does one comment on the pull request, on the run's first attempt. Both are
