@@ -215,7 +215,12 @@ resource "azapi_resource" "workspace_destination_role" {
         actions    = ["Microsoft.OperationalInsights/workspaces/read", "Microsoft.OperationalInsights/workspaces/sharedKeys/action"]
         notActions = []
       }]
-      assignableScopes = [azapi_resource.management_resource_group.id]
+      # The management subscription, where the role is kept, rather than management's resource group: a template change
+      # that renames the group replaces it (delete, then create), and a role assignable only in a deleted group no longer
+      # matched its state, so the next apply failed until the role was taken out of the state by hand (met 2026-11-26).
+      # The subscription never changes with a name. Nothing widens: the role can still only be assigned inside the
+      # management subscription, and its one assignment, below, stays on the workspace.
+      assignableScopes = ["/subscriptions/${local.subscriptions.management}"]
     }
   }
 }

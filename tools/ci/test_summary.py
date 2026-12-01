@@ -155,6 +155,20 @@ class SummaryTest(unittest.TestCase):
                 self.assertTrue(summary.startswith(f"**Refused:** this plan {verb} the firewall policy `afwp-mlz-hub-nwe`"))
                 self.assertIn(address, changes)  # the change list is still written, for the run page
 
+    def test_a_plan_that_replaces_management_s_resource_group_says_what_to_do_first(self):
+        # A rename in the naming template replaces it; ALZ's DenyAction-DeleteUAMIAMA then refuses deleting the agent's
+        # identity in it. Not refused: the summary points at the operating note.
+        for actions in (("delete", "create"), ("create", "delete"), ("delete",)):
+            with self.subTest(actions=actions), contextlib.redirect_stderr(io.StringIO()) as err:
+                summary, _ = self.summarise([change("azapi_resource.management_resource_group", *actions)])
+                self.assertEqual(self.exit_code, 0)
+                self.assertTrue(summary.startswith("**Before approving:** this plan deletes or replaces management's resource group"))
+                self.assertIn("`DenyAction-DeleteUAMIAMA` refuses. Exempt the old resource group", summary)
+                self.assertIn("::warning::governance: this plan deletes or replaces management's resource group", err.getvalue())
+        for unrelated in (change("azapi_resource.management_resource_group", "update"), change('module.x.azapi_resource.management_resource_group', "delete")):
+            summary, _ = self.summarise([unrelated])
+            self.assertNotIn("Before approving", summary)
+
     def test_policy_updates_and_rule_group_deletions_are_not_refused(self):
         policy = {"id": "p", "name": "afwp-mlz-hub-nwe", "type": "Microsoft.Network/firewallPolicies@2024-05-01"}
         group = {"id": "g", "name": "lz-07", "type": "Microsoft.Network/firewallPolicies/ruleCollectionGroups@2024-05-01"}
